@@ -146,7 +146,9 @@ class DeskPointer(private val target: View, context: Context) {
             else emit(MotionEvent.ACTION_HOVER_MOVE, 0)
         }
 
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+        ) {
             setButtons(event.buttonState)
         }
         return true

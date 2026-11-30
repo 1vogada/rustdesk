@@ -256,6 +256,11 @@ class MainActivity : FlutterActivity() {
         DockController.onCreate(this)
     }
 
+    override fun onPause() {
+        super.onPause()
+        DockController.onPause()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         DockController.onWindowFocusChanged(hasFocus)

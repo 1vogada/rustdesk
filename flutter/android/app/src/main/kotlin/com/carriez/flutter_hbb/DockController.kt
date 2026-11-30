@@ -20,7 +20,7 @@ import java.lang.ref.WeakReference
 /**
  * Dock mode: when an external monitor is plugged in, move the RustDesk window
  * onto it, take the mouse (DeskPointer) and turn the phone screen into a
- * touchpad (DockPadActivity). Unplugging the monitor brings everything back.
+ * touchpad (DockPad). Unplugging the monitor brings everything back.
  */
 @SuppressLint("NewApi")
 object DockController {
@@ -35,8 +35,12 @@ object DockController {
     private var pointer: DeskPointer? = null
     private var lastDocked: Boolean? = null
     private var remoteCursorPainted = false
+    private var resumed = false
 
-    /** External display the user moved away from; don't auto-dock to it again until replugged. */
+    /** Display we are moving to right now; blocks re-entry until the move is checked. */
+    private var dockingTo = -1
+
+    /** External display we left or could not use; no auto-dock to it until replugged. */
     private var suppressedDisplayId = -1
     var padActivity: WeakReference<Activity>? = null
 
@@ -67,17 +71,24 @@ object DockController {
 
     fun onResume(activity: MainActivity) {
         activityRef = WeakReference(activity)
+        resumed = true
         if (!supported()) return
         ensurePointer(activity)
         refresh()
         handler.postDelayed({ maybeAutoDock() }, 300)
     }
 
+    fun onPause() {
+        resumed = false
+    }
+
     fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!supported()) return
         if (hasFocus) pointer?.requestCapture()
     }
 
     fun onDisplayMaybeChanged() {
+        if (!supported()) return
         handler.post { refresh() }
     }
 
@@ -88,6 +99,8 @@ object DockController {
         pointer = null
         activityRef = null
         lastDocked = null
+        resumed = false
+        closePad()
     }
 
     fun setRemoteCursorPainted(painted: Boolean) {
@@ -95,7 +108,7 @@ object DockController {
         pointer?.remoteCursorPainted = painted
     }
 
-    // --- actions used by the phone touchpad screen ---
+    // --- actions used by the phone touchpad ---
 
     fun pointer(): DeskPointer? = pointer
 
@@ -117,29 +130,20 @@ object DockController {
         val activity = activityRef?.get() ?: return
         val current = displayIdOf(activity)
         if (current != Display.DEFAULT_DISPLAY) suppressedDisplayId = current
+        closePad()
         moveMainTo(activity, Display.DEFAULT_DISPLAY)
-        padActivity?.get()?.finish()
-    }
-
-    fun dockNow() {
-        val activity = activityRef?.get() ?: return
-        val display = externalDisplay(activity) ?: return
-        suppressedDisplayId = -1
-        dock(activity, display.displayId)
     }
 
     fun toggleToolbar() {
         MainActivity.flutterMethodChannel?.invokeMethod("on_dock_toggle_toolbar", null)
     }
 
-    fun isDocked(): Boolean = lastDocked == true
-
     // --- internals ---
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun ensurePointer(activity: MainActivity) {
-        if (pointer != null) return
+        if (!supported() || pointer != null) return
         val view = activity.findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
         val p = DeskPointer(view, activity)
         p.speed = mouseSpeed(activity)
@@ -174,12 +178,16 @@ object DockController {
     }
 
     private fun maybeAutoDock() {
+        if (!supported() || dockingTo != -1) return
         val activity = activityRef?.get() ?: return
         if (activity.isFinishing || !autoDock(activity)) return
         if (displayIdOf(activity) != Display.DEFAULT_DISPLAY) {
             refresh()
             return
         }
+        // Only move when MainActivity itself is in front; otherwise Android would
+        // start a second MainActivity (and a second Flutter engine) on the monitor.
+        if (!resumed || !activity.isTaskRoot) return
         val display = externalDisplay(activity) ?: return
         if (display.displayId == suppressedDisplayId) return
         dock(activity, display.displayId)
@@ -187,27 +195,27 @@ object DockController {
 
     private fun dock(activity: MainActivity, displayId: Int) {
         Log.i(TAG, "docking to display $displayId")
-        // Open the touchpad on the phone first, then move the main window last so
-        // the external display ends up with input focus (keyboard goes there).
-        try {
-            val pad = Intent(activity, DockPadActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(
-                pad, ActivityOptions.makeBasic()
-                    .setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "could not open touchpad screen: ${e.message}")
-        }
+        dockingTo = displayId
+        moveMainTo(activity, displayId)
         handler.postDelayed({
-            activityRef?.get()?.let { moveMainTo(it, displayId) }
-            handler.postDelayed({ refresh() }, 800)
-        }, 400)
+            val a = activityRef?.get()
+            dockingTo = -1
+            if (a == null) return@postDelayed
+            if (displayIdOf(a) == Display.DEFAULT_DISPLAY) {
+                Log.w(TAG, "system kept the window on the phone; not retrying display $displayId")
+                suppressedDisplayId = displayId
+            }
+            refresh()
+        }, 1200)
     }
 
     private fun moveMainTo(activity: Activity, displayId: Int) {
         try {
+            // Same action/category as the launcher intent, so later launcher taps
+            // still match this task's root intent.
             val intent = Intent(activity.applicationContext, MainActivity::class.java)
+                .setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             activity.applicationContext.startActivity(
                 intent, ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
@@ -217,13 +225,39 @@ object DockController {
         }
     }
 
+    private fun openPad(ctx: Context) {
+        if (DockPadOverlay.show(ctx)) return
+        // No overlay permission: fall back to a non-focusable activity on the phone.
+        if (padActivity?.get() != null) return
+        try {
+            val pad = Intent(ctx.applicationContext, DockPadActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.applicationContext.startActivity(
+                pad, ActivityOptions.makeBasic()
+                    .setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "could not open touchpad: ${e.message}")
+        }
+    }
+
+    private fun closePad() {
+        DockPadOverlay.hide()
+        padActivity?.get()?.finish()
+    }
+
     private fun refresh() {
+        if (!supported()) return
         val activity = activityRef?.get() ?: return
         ensurePointer(activity)
         val docked = displayIdOf(activity) != Display.DEFAULT_DISPLAY
         pointer?.setEnabled(docked)
-        if (docked) pointer?.requestCapture()
-        if (!docked) padActivity?.get()?.finish()
+        if (docked) {
+            pointer?.requestCapture()
+            if (lastDocked != true) openPad(activity)
+        } else {
+            closePad()
+        }
         if (lastDocked != docked) {
             lastDocked = docked
             MainActivity.flutterMethodChannel?.invokeMethod(
