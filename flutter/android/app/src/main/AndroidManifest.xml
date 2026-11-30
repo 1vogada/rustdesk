@@ -62,8 +62,9 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation|touchscreen|colorMode"
             android:exported="true"
+            android:resizeableActivity="true"
             android:hardwareAccelerated="true"
             android:launchMode="singleTop"
             android:theme="@style/LaunchTheme"
@@ -82,6 +83,15 @@
                 <data android:scheme="rustdesk" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".DockPadActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode|navigation|touchscreen|colorMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.carriez.flutter_hbb.dockpad"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <activity
             android:name=".PermissionRequestTransparentActivity"
